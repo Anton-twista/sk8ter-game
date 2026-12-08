@@ -1,0 +1,1623 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>SKATE RUSH v3 — ULTIMATE</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{
+    margin:0;height:100%;background:#07070c;overflow:hidden;
+    display:flex;align-items:center;justify-content:center;
+    font-family:ui-monospace,monospace;user-select:none;-webkit-user-select:none;
+    touch-action:none;
+  }
+  #wrap{position:relative;line-height:0;filter:drop-shadow(0 0 26px rgba(120,80,255,.35))}
+  canvas{
+    image-rendering:pixelated;image-rendering:-moz-crisp-edges;image-rendering:crisp-edges;
+    display:block;border:3px solid #1c1c2e;border-radius:6px;background:#000;
+  }
+  #hint{
+    position:fixed;bottom:6px;left:0;right:0;text-align:center;
+    color:#33334d;font-size:10px;letter-spacing:1px;pointer-events:none;
+  }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="320" height="180"></canvas></div>
+<div id="hint">SPACE/↑ ПРЫЖОК · ↓/S СЛАЙД · C/V ТРЮК · ←/→ СКИН · R РЕСТАРТ</div>
+<script>
+(() => {
+'use strict';
+
+/* =========================================================
+   1. КАНВАС
+   ========================================================= */
+const cvs = document.getElementById('c');
+const ctx = cvs.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+const W = 320, H = 180;
+const GROUND_Y = 148;
+const GRAV = 1600;
+const JUMP_V = 420;
+
+function fitCanvas(){
+  const s = Math.min((window.innerWidth - 26) / W, (window.innerHeight - 46) / H);
+  const k = Math.max(1, Math.floor(s));
+  cvs.style.width  = (W * k) + 'px';
+  cvs.style.height = (H * k) + 'px';
+}
+window.addEventListener('resize', fitCanvas);
+fitCanvas();
+
+/* =========================================================
+   2. СПРАЙТЫ
+   ========================================================= */
+function buildSprite(rows, pal){
+  const w = rows[0].length, h = rows.length;
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  const cx = cv.getContext('2d');
+  for (let y = 0; y < h; y++){
+    const row = rows[y];
+    for (let x = 0; x < w; x++){
+      const col = pal[row[x]];
+      if (!col) continue;
+      cx.fillStyle = col;
+      cx.fillRect(x, y, 1, 1);
+    }
+  }
+  return cv;
+}
+
+const PLAYER_ROWS = [
+  "..............","......kkkk....",".....khhhhk...",".....khssksk..",
+  ".....khsssk...","......ksssk...",".....kjjjjk...","....kjjjjjjk..",
+  "....kjjjjjjk..","....kjjjjjjk..",".....kjjjjk...",".....kp..pk...",
+  ".....kp..pk...",".....kp..pk...",".....kw..wk...","..kbbbbbbbbk..",
+  "..kkkkkkkkkk..","...ww....ww..."
+];
+
+// Скины: h=кепка, j=куртка, p=штаны, w=колёса, b=дека
+const SKINS = [
+  { name:'CITY',   min:0,    h:'#ff5a5a', j:'#22d3d3', p:'#33406b', w:'#f2f5ff', b:'#ff9f43' },
+  { name:'EMBER',  min:500,  h:'#ff8c3a', j:'#ff3a5a', p:'#3a1020', w:'#ffd0b0', b:'#ffaa00' },
+  { name:'MINT',   min:1500, h:'#22d3a0', j:'#22d3d3', p:'#1a3a2a', w:'#d0ffe0', b:'#7ef0ff' },
+  { name:'VIOLET', min:3000, h:'#a855f7', j:'#ff5ac8', p:'#2a1a3a', w:'#e0d0ff', b:'#ffb0f0' },
+  { name:'GOLD',   min:6000, h:'#ffd23f', j:'#ffe066', p:'#3a2a10', w:'#fff0b0', b:'#ffe066' }
+];
+
+const playerSpriteCache = {};
+function getPlayerSprite(skinIdx){
+  if (!playerSpriteCache[skinIdx]){
+    const sk = SKINS[skinIdx];
+    playerSpriteCache[skinIdx] = buildSprite(PLAYER_ROWS, {
+      k:'#10101a', h: sk.h, s:'#ffcfa4', j: sk.j, p: sk.p, w: sk.w, b: sk.b
+    });
+  }
+  return playerSpriteCache[skinIdx];
+}
+
+const CONE_ROWS = [
+  "...cc...","...cc...","..cccc..","..cccc..","..cwwc..","cccccc.",
+  "cwwwwc.",".cccccc.","cccccccc","cccccccc","kkkkkkkk"
+];
+const PAL_CONE = { k:'#20160f', c:'#ff7a18', w:'#ffe9d0' };
+
+const BIN_ROWS = [
+  "..kkkkkk..",".kllllllk.",".kkkkkkkk.",".kggggggk.",".kggggggk.",
+  ".kggggggk.",".kggggggk.",".kggggggk.",".kggggggk.",".kggggggk.",
+  ".kggggggk.",".kggggggk.",".kkkkkkkk.","..kkkkkk.."
+];
+const PAL_BIN = { k:'#14161f', g:'#4d5c6e', l:'#7b8fa3' };
+
+const BAR_ROWS = [
+  "kkkkkkkkkkkkkkkk","kyykyykyykyykyyk","kyykyykyykyykyyk","kyykyykyykyykyyk",
+  "kkkkkkkkkkkkkkkk","..k..........k..","..k..........k..","..k..........k..",
+  "..k..........k..","..k..........k..","..k..........k..","..k..........k.."
+];
+const PAL_BAR = { k:'#1a1a22', y:'#ffd23f' };
+
+const HYD_ROWS = [
+  "..kk..",".krrk.",".krrk.","krrrrk","krrrrk",".krrk.",
+  "krrrrk","krrrrk",".krrk.",".krrk.","kkkkkk"
+];
+const PAL_HYD = { k:'#181420', r:'#e63946' };
+
+const SPIKE_ROWS = [
+  ".k.k.k.k.",".k.k.k.k.",".k.k.k.k.",".k.k.k.k.",
+  "kckckckck","kkkkkkkkk"
+];
+const PAL_SPIKE = { k:'#3a3a4a', c:'#8899aa' };
+
+// баннер — низкое препятствие под которым надо проехать в слайде
+const BANNER_ROWS = [
+  "kkkkkkkkkkkkkkkkkk","kyywwyywwyywwyywwk","kyywwyywwyywwyywwk",
+  "kkkkkkkkkkkkkkkkkk","kyywwyywwyywwyywwk","kyywwyywwyywwyywwk",
+  "kkkkkkkkkkkkkkkkkk","kkkkkkkkkkkkkkkkkk"
+];
+const PAL_BANNER = { k:'#101018', y:'#ffd23f', w:'#ffe9b0' };
+
+// power-up icons (8x8)
+const PU_ROWS = {
+  speed:  ["........","...yy...","..yyy...",".yyy....","yyyyy...","...yy...","..yy....","........"],
+  shield: ["..cccc..",".cccccc.","cccccccc","cccccccc","cccccccc","cccccccc",".cccccc.","..cccc.."],
+  slowmo: ["..bbbb..",".bwwwwb.","bwwbbwwb","bwwbbwwb","bwwbbwwb","bwwwwwwb",".bwwwwb.","..bbbb.."],
+  x2:     ["gggggggg","gwggggwg","ggwggwgg","gggwwggg","gggwwggg","ggwggwgg","gwggggwg","gggggggg"]
+};
+const PU_PAL = {
+  speed:  { y:'#ffe066' },
+  shield: { c:'#22d3d3' },
+  slowmo: { b:'#5c8cff', w:'#ffffff' },
+  x2:     { g:'#ff9f43', w:'#ffffff' }
+};
+
+const SPR = {
+  cone   : buildSprite(CONE_ROWS,   PAL_CONE),
+  bin    : buildSprite(BIN_ROWS,    PAL_BIN),
+  barrier: buildSprite(BAR_ROWS,    PAL_BAR),
+  hydrant: buildSprite(HYD_ROWS,    PAL_HYD),
+  spikes : buildSprite(SPIKE_ROWS,  PAL_SPIKE),
+  banner : buildSprite(BANNER_ROWS, PAL_BANNER),
+  pu_speed : buildSprite(PU_ROWS.speed,  PU_PAL.speed),
+  pu_shield: buildSprite(PU_ROWS.shield, PU_PAL.shield),
+  pu_slowmo: buildSprite(PU_ROWS.slowmo, PU_PAL.slowmo),
+  pu_x2    : buildSprite(PU_ROWS.x2,     PU_PAL.x2)
+};
+
+// { spr, w, h, yOff (опц.), wt } — yOff = высота низа над землёй
+const OB_TYPES = [
+  { spr:'cone',    w:8,  h:11, wt:5 },
+  { spr:'hydrant', w:6,  h:11, wt:4 },
+  { spr:'bin',     w:10, h:14, wt:3 },
+  { spr:'barrier', w:16, h:12, wt:2 },
+  { spr:'spikes',  w:9,  h:6,  wt:3 },
+  { spr:'banner',  w:18, h:8,  yOff:20, wt:3 }
+];
+const OB_POOL = [];
+for (const t of OB_TYPES) for (let i = 0; i < t.wt; i++) OB_POOL.push(t);
+
+/* =========================================================
+   3. АУДИО
+   ========================================================= */
+let actx = null, master = null, musicGain = null, sfxGain = null, noiseBuf = null;
+let musicPlaying = false, schedTimer = null;
+let nextNoteTime = 0, musicStep = 0;
+
+const BPM  = 185;
+const STEP = 60 / BPM / 4;
+const CHORDS = [
+  { root: 110.00, tones: [220.00, 261.63, 329.63, 440.00] },
+  { root:  87.31, tones: [174.61, 220.00, 261.63, 349.23] },
+  { root: 130.81, tones: [261.63, 329.63, 392.00, 523.25] },
+  { root:  98.00, tones: [196.00, 246.94, 293.66, 392.00] },
+  { root:  82.41, tones: [164.81, 207.65, 246.94, 329.63] }
+];
+const CHORD_MAP = [0,0,1,1,2,2,3,3, 1,1,3,3,0,0,4,4];
+
+function initAudio(){
+  if (actx) return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  actx = new AC();
+  master = actx.createGain(); master.gain.value = 0.9; master.connect(actx.destination);
+  musicGain = actx.createGain(); musicGain.gain.value = 0.26; musicGain.connect(master);
+  sfxGain   = actx.createGain(); sfxGain.gain.value   = 0.5;  sfxGain.connect(master);
+  const len = Math.floor(actx.sampleRate * 0.5);
+  noiseBuf = actx.createBuffer(1, len, actx.sampleRate);
+  const d = noiseBuf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+}
+
+function kd(t){
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(170, t);
+  o.frequency.exponentialRampToValueAtTime(44, t + 0.07);
+  g.gain.setValueAtTime(0.95, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.10);
+  o.connect(g); g.connect(musicGain); o.start(t); o.stop(t + 0.12);
+}
+function sd(t){
+  const s = actx.createBufferSource(); s.buffer = noiseBuf;
+  const f = actx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 1200;
+  const g = actx.createGain();
+  g.gain.setValueAtTime(0.5, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.10);
+  s.connect(f); f.connect(g); g.connect(musicGain); s.start(t); s.stop(t + 0.12);
+}
+function hh(t, v){
+  const s = actx.createBufferSource(); s.buffer = noiseBuf;
+  const f = actx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 7000;
+  const g = actx.createGain();
+  g.gain.setValueAtTime(v, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.025);
+  s.connect(f); f.connect(g); g.connect(musicGain); s.start(t); s.stop(t + 0.035);
+}
+function crash(t){
+  const s = actx.createBufferSource(); s.buffer = noiseBuf;
+  const f = actx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 4000;
+  const g = actx.createGain();
+  g.gain.setValueAtTime(0.28, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
+  s.connect(f); f.connect(g); g.connect(musicGain); s.start(t); s.stop(t + 0.75);
+}
+function bass(t, freq){
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'sawtooth'; o.frequency.value = freq;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(0.20, t + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+  o.connect(g); g.connect(musicGain); o.start(t); o.stop(t + 0.09);
+}
+function lead(t, freq, vol){
+  const o = actx.createOscillator(), o2 = actx.createOscillator(), g = actx.createGain();
+  o.type = 'square'; o.frequency.value = freq;
+  o2.type = 'sawtooth'; o2.frequency.value = freq * 1.005;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(vol || 0.055, t + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+  o.connect(g); o2.connect(g); g.connect(musicGain);
+  o.start(t); o.stop(t + 0.09);
+  o2.start(t); o2.stop(t + 0.09);
+}
+
+function playStep(s, t){
+  const bar  = Math.floor(s / 16) % 16;
+  const chordIdx = CHORD_MAP[bar];
+  const ch   = CHORDS[chordIdx];
+  const beat = s % 16;
+
+  if (beat % 2 === 0) kd(t);
+  if ((bar === 7 || bar === 15) && (beat === 13 || beat === 14 || beat === 15)) kd(t);
+  if (beat === 4 || beat === 12) sd(t);
+  if (beat % 2 === 1) hh(t, 0.05);
+  if (beat === 0 && bar % 2 === 0) crash(t);
+
+  if (beat % 2 === 0) bass(t, beat % 4 === 0 ? ch.root : ch.root * 2);
+  const leadFreq = ch.tones[beat % 4] * 2;
+  lead(t, leadFreq, beat % 4 === 0 ? 0.06 : 0.045);
+}
+
+function scheduler(){
+  if (!musicPlaying || !actx) return;
+  while (nextNoteTime < actx.currentTime + 0.12){
+    playStep(musicStep, nextNoteTime);
+    nextNoteTime += STEP;
+    musicStep = (musicStep + 1) % 256;
+  }
+}
+function startMusic(){
+  if (!actx || musicPlaying) return;
+  musicPlaying = true; musicStep = 0;
+  nextNoteTime = actx.currentTime + 0.08;
+  if (schedTimer) clearInterval(schedTimer);
+  schedTimer = setInterval(scheduler, 25);
+}
+function stopMusic(){
+  musicPlaying = false;
+  if (schedTimer){ clearInterval(schedTimer); schedTimer = null; }
+}
+
+function sfx(fn){ if (actx && game.state !== 'over') fn(actx.currentTime); }
+
+function sfxJump(){
+  sfx((t) => {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'square';
+    o.frequency.setValueAtTime(380, t);
+    o.frequency.exponentialRampToValueAtTime(760, t + 0.08);
+    g.gain.setValueAtTime(0.2, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+    o.connect(g); g.connect(sfxGain); o.start(t); o.stop(t + 0.13);
+  });
+}
+function sfxHit(){
+  if (!actx) return;
+  const t = actx.currentTime;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'sawtooth';
+  o.frequency.setValueAtTime(320, t);
+  o.frequency.exponentialRampToValueAtTime(50, t + 0.45);
+  g.gain.setValueAtTime(0.4, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+  o.connect(g); g.connect(sfxGain); o.start(t); o.stop(t + 0.55);
+}
+function sfxPoint(){
+  sfx((t) => {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'square'; o.frequency.setValueAtTime(880, t);
+    o.frequency.setValueAtTime(1320, t + 0.05);
+    g.gain.setValueAtTime(0.07, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+    o.connect(g); g.connect(sfxGain); o.start(t); o.stop(t + 0.11);
+  });
+}
+function sfxTrick(){
+  if (!actx) return;
+  // питч зависит от скорости
+  const pitch = 0.7 + (game.speed - 160) / 400;
+  const t0 = actx.currentTime;
+  [660, 880, 1100].forEach((f, i) => {
+    const t = t0 + i * 0.04;
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'square'; o.frequency.value = f * pitch;
+    g.gain.setValueAtTime(0.09, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    o.connect(g); g.connect(sfxGain); o.start(t); o.stop(t + 0.14);
+  });
+}
+function sfxPowerup(){
+  if (!actx) return;
+  const t = actx.currentTime;
+  [880, 1100, 1320, 1760].forEach((f, i) => {
+    const tt = t + i * 0.05;
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'triangle'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.1, tt);
+    g.gain.exponentialRampToValueAtTime(0.001, tt + 0.1);
+    o.connect(g); g.connect(sfxGain); o.start(tt); o.stop(tt + 0.12);
+  });
+}
+function sfxShield(){
+  if (!actx) return;
+  const t = actx.currentTime;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(600, t);
+  o.frequency.exponentialRampToValueAtTime(200, t + 0.3);
+  g.gain.setValueAtTime(0.3, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+  o.connect(g); g.connect(sfxGain); o.start(t); o.stop(t + 0.4);
+}
+
+/* =========================================================
+   4. LEADERBOARD
+   ========================================================= */
+function loadLB(){
+  try { return JSON.parse(localStorage.getItem('skate_lb') || '[]'); } catch(e){ return []; }
+}
+function saveLB(score){
+  let lb = loadLB();
+  lb.push({ score, date: Date.now() });
+  lb.sort((a, b) => b.score - a.score);
+  lb = lb.slice(0, 5);
+  try { localStorage.setItem('skate_lb', JSON.stringify(lb)); } catch(e){}
+  return lb;
+}
+
+/* =========================================================
+   5. СОСТОЯНИЕ
+   ========================================================= */
+const game = {
+  state: 'title',           // title | play | replay | over
+  t: 0, elapsed: 0,
+  baseSpeed: 160, speed: 160,
+  score: 0, passed: 0,
+  spawnAcc: 0, nextGap: 300,
+  platSpawnAcc: 0, nextPlatGap: 400,
+  pwrSpawnAcc: 0, nextPwrGap: 900,
+  overTimer: 0, flash: 0, lightningFlash: 0,
+  best: 0, shake: 0, prevBest: 0,
+  combo: 0, comboTimer: 0, mult: 1,
+  biome: 'downtown', biomeTimer: 0,
+  weather: 'clear', weatherTimer: 0,
+  x2Timer: 0, slowmoTimer: 0, speedBoostTimer: 0,
+  shield: false,
+  skin: 0, unlockedSkins: [0],
+  replayBuf: [], replayIdx: 0, replayTimer: 0, replayBufTimer: 0,
+  newSkinUnlocked: null,
+  lb: loadLB()
+};
+try {
+  game.best = Number(localStorage.getItem('skate_best') || 0) || 0;
+  const s = Number(localStorage.getItem('skate_skin') || 0) || 0;
+  if (s >= 0 && s < SKINS.length) game.skin = s;
+} catch(e){}
+
+const player = {
+  x: 54, y: GROUND_Y - 18,
+  vy: 0, w: 14, h: 18,
+  onGround: true, onPlatform: null,
+  sliding: false,
+  jumpBuffer: 0, trickAvailable: false,
+  invulnTimer: 0, railTickTimer: 0
+};
+
+let obstacles = [];
+let platforms = [];
+let powerups = [];
+let particles = [];
+let popups = [];
+let weatherParticles = [];
+let trickAnim = null;
+let roadScroll = 0;
+let jumpHeld = false, slideHeld = false;
+let lastTapTime = 0;
+
+const stars = [];
+for (let i = 0; i < 55; i++){
+  stars.push({
+    x: Math.random() * W, y: Math.random() * 100,
+    p: Math.random() * 6.28,
+    s: Math.random() < 0.25 ? 2 : 1
+  });
+}
+
+/* =========================================================
+   6. БИОМЫ
+   ========================================================= */
+const BIOMES = {
+  downtown: {
+    name:'ЦЕНТР',
+    sky:['#150c2b','#331a52','#6b2657','#c04a63'],
+    far:'#241a3d', near:'#120d22', roof:'#1b1433',
+    win1:'#66e0ff', win2:'#ffd76e',
+    side:'#2b2b3f', sideTile:'#343450', curb:'#4d4d6e',
+    road:'#171722', mark:'#2b2b40'
+  },
+  industrial: {
+    name:'ПРОМЗОНА',
+    sky:['#0a0612','#1a0e20','#3a1428','#8a3020'],
+    far:'#1a0a12', near:'#0e0508', roof:'#200a0a',
+    win1:'#ff6020', win2:'#ffb050',
+    side:'#2a201a', sideTile:'#3a2a20', curb:'#5a4a30',
+    road:'#151010', mark:'#2a1a10'
+  },
+  rooftop: {
+    name:'КРЫШИ',
+    sky:['#0a1428','#152c50','#255a80','#5c98b8'],
+    far:'#0a1a2a', near:'#081218', roof:'#0c1e30',
+    win1:'#7ef0ff', win2:'#a0e0ff',
+    side:'#1a2a3a', sideTile:'#203040', curb:'#305060',
+    road:'#0a1420', mark:'#203040'
+  },
+  neon: {
+    name:'НЕОН',
+    sky:['#180020','#380050','#600a70','#c020a0'],
+    far:'#200a30', near:'#100520', roof:'#180a28',
+    win1:'#ff5ac8', win2:'#ffb0f0',
+    side:'#2a0a30', sideTile:'#3a1040', curb:'#602060',
+    road:'#180a20', mark:'#401040'
+  }
+};
+const BIOME_ORDER = ['downtown','industrial','rooftop','neon'];
+
+/* =========================================================
+   7. ЗДАНИЯ
+   ========================================================= */
+const FAR_CFG  = { minW:14, maxW:34, minH:26, maxH:56, gap:4,  windows:false };
+const NEAR_CFG = { minW:20, maxW:44, minH:38, maxH:82, gap:8,  windows:true  };
+let farB = [], nearB = [];
+
+function newBuilding(cfg){
+  const w = Math.round(cfg.minW + Math.random() * (cfg.maxW - cfg.minW));
+  const h = Math.round(cfg.minH + Math.random() * (cfg.maxH - cfg.minH));
+  const wins = [];
+  if (cfg.windows){
+    const cols = Math.floor((w - 2) / 4);
+    const rows = Math.floor((h - 4) / 5);
+    for (let r = 0; r < rows; r++)
+      for (let c = 0; c < cols; c++)
+        if (Math.random() < 0.4) wins.push([2 + c * 4, 3 + r * 5]);
+  }
+  return { x: 0, w, h, wins };
+}
+function seedBuildings(){
+  farB = []; nearB = [];
+  let x = -20;
+  while (x < W + 60){ const b = newBuilding(FAR_CFG); b.x = x; farB.push(b); x += b.w + FAR_CFG.gap * (0.4 + Math.random()); }
+  x = -30;
+  while (x < W + 60){ const b = newBuilding(NEAR_CFG); b.x = x; nearB.push(b); x += b.w + NEAR_CFG.gap * (0.5 + Math.random()); }
+}
+function updateBuildings(arr, dx, cfg){
+  for (const b of arr) b.x -= dx;
+  while (arr.length && arr[0].x + arr[0].w < -40) arr.shift();
+  let right = arr.length ? arr[arr.length - 1].x + arr[arr.length - 1].w : 0;
+  let guard = 0;
+  while (right < W + 80 && guard++ < 40){
+    const b = newBuilding(cfg);
+    b.x = right + cfg.gap * (0.4 + Math.random());
+    arr.push(b);
+    right = b.x + b.w;
+  }
+}
+
+/* =========================================================
+   8. ЧАСТИЦЫ / ПОПАПЫ
+   ========================================================= */
+function spawnDust(x, y, n){
+  for (let i = 0; i < n; i++)
+    particles.push({
+      x: x + (Math.random() - 0.5) * 8, y: y - Math.random() * 3,
+      vx: -30 - Math.random() * 60, vy: -20 - Math.random() * 55,
+      life: 0.3 + Math.random() * 0.3, max: 0.6,
+      col: Math.random() < 0.5 ? '#5b5b78' : '#8b8ba8',
+      size: 1 + (Math.random() < 0.35 ? 1 : 0)
+    });
+}
+function spawnSpark(x, y, dir){
+  particles.push({
+    x, y,
+    vx: dir * (60 + Math.random() * 140),
+    vy: -40 - Math.random() * 80,
+    life: 0.18 + Math.random() * 0.22, max: 0.4,
+    col: Math.random() < 0.5 ? '#ffe066' : (Math.random() < 0.5 ? '#ff9033' : '#ffd23f'),
+    size: 1, spark: true
+  });
+}
+function spawnBurst(x, y, n, col){
+  for (let i = 0; i < n; i++){
+    const a = Math.random() * Math.PI * 2;
+    const sp = 40 + Math.random() * 130;
+    particles.push({
+      x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40,
+      life: 0.35 + Math.random() * 0.4, max: 0.75,
+      col, size: 1 + (Math.random() < 0.4 ? 1 : 0)
+    });
+  }
+}
+function addPopup(x, y, text, col){
+  popups.push({ x, y, text, col, life: 0.9, vy: -60 });
+}
+function addShake(a){ game.shake = Math.max(game.shake, a); }
+
+/* =========================================================
+   9. СПАВНЕРЫ
+   ========================================================= */
+function spawnObstacle(){
+  let pool = OB_POOL;
+  // в промзоне больше препятствий на земле
+  if (game.biome === 'industrial'){
+    pool = OB_POOL.filter(t => t.spr !== 'banner');
+  }
+  // на крышах больше баннеров
+  if (game.biome === 'rooftop'){
+    pool = OB_POOL.filter(t => t.spr === 'banner' || t.spr === 'barrier' || t.spr === 'cone');
+  }
+  const t = pool[(Math.random() * pool.length) | 0];
+  const yOff = t.yOff !== undefined ? t.yOff : t.h;
+  obstacles.push({
+    spr: t.spr, x: W + 12, y: GROUND_Y - yOff,
+    w: t.w, h: t.h, passed: false
+  });
+}
+
+function spawnPlatform(){
+  // 35% шанс рейла, 65% стол
+  const isRail = Math.random() < 0.35;
+  if (isRail){
+    const w = 120 + Math.round(Math.random() * 100);
+    const y = GROUND_Y - (44 + Math.round(Math.random() * 10));
+    platforms.push({ x: W + 12, y, w, h: 3, type: 'rail' });
+  } else {
+    const w = 90 + Math.round(Math.random() * 90);
+    const y = GROUND_Y - (30 + Math.round(Math.random() * 10));
+    platforms.push({ x: W + 12, y, w, h: 6, type: 'table' });
+  }
+}
+
+const PU_TYPES = ['speed', 'shield', 'slowmo', 'x2'];
+function spawnPowerup(){
+  const type = PU_TYPES[(Math.random() * PU_TYPES.length) | 0];
+  const y = GROUND_Y - (20 + Math.round(Math.random() * 40));
+  powerups.push({ x: W + 12, y, w: 8, h: 8, type });
+}
+
+/* =========================================================
+   10. ОЧКИ / КОМБО
+   ========================================================= */
+function addScore(n){
+  const x2 = game.x2Timer > 0 ? 2 : 1;
+  game.score += n * game.mult * x2;
+}
+function comboTick(){
+  game.combo++;
+  game.comboTimer = 2.5;
+  game.mult = Math.min(10, 1 + Math.floor(game.combo / 5));
+}
+function comboReset(){
+  game.combo = 0; game.mult = 1; game.comboTimer = 0;
+}
+
+/* =========================================================
+   11. СЛАЙД
+   ========================================================= */
+function setSlide(on){
+  if (player.sliding === on) return;
+  const dh = 7; // 18 - 11
+  if (on){
+    player.sliding = true;
+    player.h = 11;
+    player.y += dh;
+  } else {
+    player.sliding = false;
+    player.h = 18;
+    player.y -= dh;
+  }
+}
+
+/* =========================================================
+   12. ТРЮК
+   ========================================================= */
+function doTrick(type){
+  if (game.state !== 'play') return;
+  if (player.onGround || !player.trickAvailable) return;
+  player.trickAvailable = false;
+  const pts = type === 'kickflip' ? 20 : 25;
+  addScore(pts);
+  comboTick();
+  sfxTrick();
+  const dir = type === 'kickflip' ? 1 : -1;
+  trickAnim = { time: 0, duration: 0.32, dir };
+  addPopup(player.x + 7, player.y - 4, '+' + Math.round(pts * game.mult), '#ffe066');
+  const col = type === 'kickflip' ? '#ffe066' : '#7ef0ff';
+  spawnBurst(player.x + 7, player.y + 10, 14, col);
+  addShake(3);
+}
+
+/* =========================================================
+   13. СТАРТ / КОНЕЦ
+   ========================================================= */
+function startGame(){
+  game.state = 'play';
+  game.elapsed = 0; game.baseSpeed = 160; game.speed = 160;
+  game.score = 0; game.passed = 0;
+  game.spawnAcc = 0; game.nextGap = 280;
+  game.platSpawnAcc = 0; game.nextPlatGap = 400;
+  game.pwrSpawnAcc = 0; game.nextPwrGap = 900;
+  game.overTimer = 0; game.flash = 0; game.shake = 0; game.lightningFlash = 0;
+  game.combo = 0; game.comboTimer = 0; game.mult = 1;
+  game.biome = 'downtown'; game.biomeTimer = 0;
+  game.weather = 'clear'; game.weatherTimer = 0;
+  game.x2Timer = 0; game.slowmoTimer = 0; game.speedBoostTimer = 0;
+  game.shield = false;
+  game.replayBuf = []; game.replayIdx = 0; game.replayTimer = 0; game.replayBufTimer = 0;
+  game.newSkinUnlocked = null;
+  game.prevBest = game.best;
+
+  player.y = GROUND_Y - player.h;
+  player.vy = 0;
+  player.onGround = true; player.onPlatform = null;
+  player.jumpBuffer = 0; player.trickAvailable = false;
+  player.invulnTimer = 0; player.railTickTimer = 0;
+  setSlide(false);
+
+  obstacles = []; platforms = []; powerups = [];
+  particles = []; popups = []; weatherParticles = [];
+  trickAnim = null;
+  jumpHeld = false; slideHeld = false;
+
+  startMusic();
+}
+
+function gameOver(){
+  game.state = 'replay';
+  game.replayIdx = 0; game.replayTimer = 0;
+  game.flash = 1; game.shake = 14;
+  trickAnim = null;
+  sfxHit();
+  stopMusic();
+  comboReset();
+  spawnBurst(player.x + 7, player.y + 12, 26, '#ff5a5a');
+  spawnBurst(player.x + 7, player.y + 12, 14, '#ffd23f');
+
+  const s = Math.floor(game.score);
+  if (s > game.best){
+    game.best = s;
+    try { localStorage.setItem('skate_best', String(s)); } catch(e){}
+  }
+  game.lb = saveLB(s);
+
+  // проверка новых скинов
+  for (let i = 0; i < SKINS.length; i++){
+    if (game.best >= SKINS[i].min && !game.unlockedSkins.includes(i)){
+      game.unlockedSkins.push(i);
+      game.newSkinUnlocked = i;
+    }
+  }
+}
+
+function enterOverScreen(){
+  game.state = 'over';
+  game.overTimer = 0;
+}
+
+/* =========================================================
+   14. СНАПШОТ ДЛЯ РЕПЛЕЯ
+   ========================================================= */
+function takeSnapshot(){
+  return {
+    px: Math.round(player.x),
+    py: Math.round(player.y),
+    sliding: player.sliding,
+    obstacles: obstacles.map(o => ({ x: Math.round(o.x), y: o.y, spr: o.spr })),
+    platforms: platforms.map(p => ({ x: Math.round(p.x), y: p.y, w: p.w, h: p.h, type: p.type })),
+    powerups: powerups.map(p => ({ x: Math.round(p.x), y: p.y, type: p.type })),
+    biome: game.biome,
+    weather: game.weather
+  };
+}
+
+/* =========================================================
+   15. ОБНОВЛЕНИЕ
+   ========================================================= */
+const SNAP_INTERVAL = 1 / 30;
+const SNAP_MAX = 60;
+
+function update(dt){
+  game.t += dt;
+  if (game.flash > 0) game.flash = Math.max(0, game.flash - dt * 3);
+  if (game.lightningFlash > 0) game.lightningFlash = Math.max(0, game.lightningFlash - dt * 4);
+  if (game.shake > 0) game.shake = Math.max(0, game.shake - dt * 40);
+
+  // частицы
+  for (const p of particles){
+    p.life -= dt;
+    p.vy += 480 * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+  }
+  particles = particles.filter(p => p.life > 0);
+  for (const pu of popups){ pu.life -= dt; pu.y += pu.vy * dt; }
+  popups = popups.filter(p => p.life > 0);
+
+  // погодные частицы
+  for (const p of weatherParticles){
+    p.x += p.vx * dt; p.y += p.vy * dt;
+  }
+  weatherParticles = weatherParticles.filter(p => p.y < H + 10 && p.x > -10 && p.x < W + 10);
+
+  // lightning
+  if (game.weather === 'storm' && Math.random() < 0.004) game.lightningFlash = 0.2;
+
+  // погодный спавн
+  if (game.state === 'play' || game.state === 'title'){
+    if (game.weather === 'rain' || game.weather === 'storm'){
+      if (Math.random() < 0.7) weatherParticles.push({
+        x: Math.random() * (W + 40), y: -5,
+        vx: -40, vy: 500 + Math.random() * 150,
+        type: 'rain'
+      });
+    } else if (game.weather === 'snow'){
+      if (Math.random() < 0.35) weatherParticles.push({
+        x: Math.random() * W, y: -5,
+        vx: -20 - Math.random() * 30, vy: 30 + Math.random() * 30,
+        type: 'snow'
+      });
+    }
+  }
+
+  if (game.state === 'title'){
+    const dx = 40 * dt;
+    roadScroll += dx;
+    updateBuildings(farB,  dx * 0.15, FAR_CFG);
+    updateBuildings(nearB, dx * 0.35, NEAR_CFG);
+    return;
+  }
+
+  if (game.state === 'over'){
+    game.overTimer += dt;
+    return;
+  }
+
+  if (game.state === 'replay'){
+    game.replayTimer += dt * 0.5;  // 0.5x скорость
+    game.replayIdx = Math.floor(game.replayTimer / SNAP_INTERVAL);
+    if (game.replayIdx >= game.replayBuf.length){
+      enterOverScreen();
+    }
+    return;
+  }
+
+  /* ---------- PLAY ---------- */
+  game.elapsed += dt;
+  game.baseSpeed = 160 + Math.min(260, game.elapsed * 3.2);
+  game.speed = game.baseSpeed
+    * (game.speedBoostTimer > 0 ? 1.5 : 1)
+    * (game.slowmoTimer > 0 ? 0.5 : 1);
+  addScore(dt * 10 * (game.baseSpeed / 160));
+
+  // таймеры эффектов
+  if (game.x2Timer > 0) game.x2Timer -= dt;
+  if (game.slowmoTimer > 0) game.slowmoTimer -= dt;
+  if (game.speedBoostTimer > 0) game.speedBoostTimer -= dt;
+  if (game.comboTimer > 0){
+    game.comboTimer -= dt;
+    if (game.comboTimer <= 0) comboReset();
+  }
+  if (player.invulnTimer > 0) player.invulnTimer -= dt;
+
+  // смена биома
+  game.biomeTimer += dt;
+  if (game.biomeTimer > 25){
+    game.biomeTimer = 0;
+    const idx = BIOME_ORDER.indexOf(game.biome);
+    game.biome = BIOME_ORDER[(idx + 1) % BIOME_ORDER.length];
+    seedBuildings();
+  }
+  // смена погоды
+  game.weatherTimer += dt;
+  if (game.weatherTimer > 18 + Math.random() * 15){
+    game.weatherTimer = 0;
+    const pool = ['clear', 'clear', 'rain', 'snow', 'storm'];
+    game.weather = pool[(Math.random() * pool.length) | 0];
+  }
+
+  const dx = game.speed * dt;
+  roadScroll += dx;
+  updateBuildings(farB,  dx * 0.15, FAR_CFG);
+  updateBuildings(nearB, dx * 0.35, NEAR_CFG);
+
+  // спавн
+  game.spawnAcc += dx;
+  if (game.spawnAcc >= game.nextGap){
+    game.spawnAcc = 0;
+    game.nextGap = game.speed * (0.6 + Math.random() * 0.5);
+    spawnObstacle();
+  }
+  game.platSpawnAcc += dx;
+  if (game.platSpawnAcc >= game.nextPlatGap){
+    game.platSpawnAcc = 0;
+    game.nextPlatGap = game.speed * (1.8 + Math.random() * 1.2);
+    spawnPlatform();
+  }
+  game.pwrSpawnAcc += dx;
+  if (game.pwrSpawnAcc >= game.nextPwrGap){
+    game.pwrSpawnAcc = 0;
+    game.nextPwrGap = game.speed * (3.5 + Math.random() * 2);
+    spawnPowerup();
+  }
+
+  // движение препятствий
+  for (const o of obstacles){
+    o.x -= dx;
+    if (!o.passed && o.x + o.w < player.x){
+      o.passed = true; game.passed++;
+      addScore(6); comboTick();
+      sfxPoint();
+    }
+  }
+  obstacles = obstacles.filter(o => o.x + o.w > -40);
+
+  for (const p of platforms) p.x -= dx;
+  platforms = platforms.filter(p => p.x + p.w > -40);
+
+  for (const p of powerups) p.x -= dx;
+  powerups = powerups.filter(p => p.x + p.w > -40);
+
+  // слайд
+  if (slideHeld && player.onGround){
+    if (!player.sliding) setSlide(true);
+  } else if (player.sliding){
+    setSlide(false);
+  }
+
+  // прыжок
+  const prevFeet = player.y + player.h;
+  player.jumpBuffer -= dt;
+
+  if (player.jumpBuffer > 0 && player.onGround){
+    if (player.sliding) setSlide(false);
+    player.vy = -JUMP_V;
+    player.onGround = false;
+    player.onPlatform = null;
+    player.jumpBuffer = 0;
+    player.trickAvailable = true;
+    sfxJump();
+    spawnDust(player.x + 6, player.y + player.h, 6);
+  }
+
+  if (!player.onGround){
+    player.vy += GRAV * dt;
+    player.y += player.vy * dt;
+
+    // посадка на платформу
+    if (player.vy >= 0){
+      for (const p of platforms){
+        if (player.x + player.w > p.x + 1 && player.x < p.x + p.w - 1){
+          const feet = player.y + player.h;
+          if (prevFeet <= p.y + 0.6 && feet >= p.y){
+            player.y = p.y - player.h;
+            player.vy = 0;
+            player.onGround = true;
+            player.onPlatform = p;
+            trickAnim = null;
+            player.trickAvailable = false;
+            player.railTickTimer = 0;
+            addShake(2);
+            if (p.type === 'rail'){
+              spawnBurst(player.x + 7, p.y, 10, '#ffe066');
+              addPopup(player.x + 7, p.y - 8, 'GRIND!', '#ffe066');
+            } else {
+              spawnBurst(player.x + 7, p.y, 8, '#7ef0ff');
+            }
+            comboTick();
+            break;
+          }
+        }
+      }
+    }
+
+    if (player.y + player.h >= GROUND_Y){
+      player.y = GROUND_Y - player.h;
+      if (player.vy > 260) spawnDust(player.x + 6, GROUND_Y, 6);
+      player.vy = 0;
+      player.onGround = true;
+      player.onPlatform = null;
+      trickAnim = null;
+      player.trickAvailable = false;
+    }
+  }
+
+  // сошёл с платформы
+  if (player.onGround && player.onPlatform){
+    const p = player.onPlatform;
+    if (player.x + player.w < p.x + 1 || player.x > p.x + p.w - 1){
+      player.onGround = false;
+      player.onPlatform = null;
+      player.vy = 0;
+    }
+  }
+
+  // эффект катания
+  if (player.onGround && player.onPlatform){
+    const p = player.onPlatform;
+    if (p.type === 'rail'){
+      if (Math.random() < 0.75)
+        spawnSpark(player.x + 3 + Math.random() * 8, player.y + player.h - 1, -1);
+      player.railTickTimer -= dt;
+      if (player.railTickTimer <= 0){
+        player.railTickTimer = 0.15;
+        addScore(3); comboTick();
+      }
+    } else {
+      if (Math.random() < 0.4)
+        spawnSpark(player.x + 3 + Math.random() * 8, player.y + player.h - 1, -1);
+    }
+  }
+
+  // пыль на земле
+  if (player.onGround && !player.onPlatform && Math.random() < 0.25){
+    particles.push({
+      x: player.x + 2, y: GROUND_Y - 1,
+      vx: -40 - Math.random() * 40, vy: -8 - Math.random() * 22,
+      life: 0.25, max: 0.25, col: '#4a4a68', size: 1
+    });
+  }
+
+  // трюк анимация
+  if (trickAnim){
+    trickAnim.time += dt;
+    if (trickAnim.time >= trickAnim.duration) trickAnim = null;
+  }
+
+  // пикапы power-up
+  const prx = player.x + 3, pry = player.y + 2, prw = 9, prh = player.h - 4;
+  for (const pu of powerups){
+    if (prx < pu.x + pu.w && prx + prw > pu.x && pry < pu.y + pu.h && pry + prh > pu.y){
+      applyPowerup(pu.type);
+      pu.dead = true;
+    }
+  }
+  powerups = powerups.filter(p => !p.dead);
+
+  // коллизии с препятствиями
+  if (!player.onPlatform && player.invulnTimer <= 0){
+    const px = player.x + 3, py = player.y + 2, pw = 9, ph = player.h - 2;
+    for (const o of obstacles){
+      if (px < o.x + o.w && px + pw > o.x && py < o.y + o.h && py + ph > o.y){
+        if (game.shield){
+          game.shield = false;
+          player.invulnTimer = 1.0;
+          sfxShield();
+          spawnBurst(o.x + o.w / 2, o.y + o.h / 2, 20, '#22d3d3');
+          addPopup(player.x + 7, player.y - 6, 'SHIELD!', '#22d3d3');
+          o.dead = true;
+          addShake(6);
+        } else {
+          gameOver();
+          return;
+        }
+      }
+    }
+    obstacles = obstacles.filter(o => !o.dead);
+  }
+
+  // снимок для реплея
+  game.replayBufTimer += dt;
+  if (game.replayBufTimer >= SNAP_INTERVAL){
+    game.replayBufTimer -= SNAP_INTERVAL;
+    game.replayBuf.push(takeSnapshot());
+    if (game.replayBuf.length > SNAP_MAX) game.replayBuf.shift();
+  }
+}
+
+function applyPowerup(type){
+  sfxPowerup();
+  comboTick(); comboTick(); comboTick();
+  if (type === 'speed'){
+    game.speedBoostTimer = 3;
+    addPopup(player.x + 7, player.y - 6, 'SPEED!', '#ffe066');
+  } else if (type === 'shield'){
+    game.shield = true;
+    addPopup(player.x + 7, player.y - 6, 'SHIELD', '#22d3d3');
+  } else if (type === 'slowmo'){
+    game.slowmoTimer = 2;
+    addPopup(player.x + 7, player.y - 6, 'SLOW-MO', '#5c8cff');
+  } else if (type === 'x2'){
+    game.x2Timer = 6;
+    addPopup(player.x + 7, player.y - 6, 'x2 SCORE!', '#ff9f43');
+  }
+  spawnBurst(player.x + 7, player.y + 8, 16, '#ffffff');
+}
+
+/* =========================================================
+   16. ВВОД
+   ========================================================= */
+function pressJump(){
+  initAudio();
+  if (actx && actx.state === 'suspended') actx.resume();
+
+  if (game.state === 'title'){ startGame(); return; }
+  if (game.state === 'over'){ if (game.overTimer > 0.4) startGame(); return; }
+  if (game.state === 'replay') return;
+  player.jumpBuffer = 0.13;
+}
+function releaseJump(){
+  if (game.state !== 'play') return;
+  if (!player.onGround && player.vy < -180) player.vy = -180;
+}
+
+const JUMP_KEYS = ['Space', 'ArrowUp', 'KeyW'];
+const SLIDE_KEYS = ['ArrowDown', 'KeyS'];
+
+window.addEventListener('keydown', (e) => {
+  if (JUMP_KEYS.includes(e.code)){
+    e.preventDefault();
+    if (!jumpHeld){ jumpHeld = true; pressJump(); }
+  }
+  if (SLIDE_KEYS.includes(e.code)){
+    e.preventDefault();
+    slideHeld = true;
+  }
+  if (e.code === 'KeyC'){ e.preventDefault(); doTrick('kickflip'); }
+  if (e.code === 'KeyV'){ e.preventDefault(); doTrick('heelflip'); }
+  if (e.code === 'KeyR' && game.state === 'play'){ e.preventDefault(); gameOver(); }
+  if (game.state === 'title'){
+    if (e.code === 'ArrowLeft' || e.code === 'ArrowRight'){
+      e.preventDefault();
+      cycleSkin(e.code === 'ArrowRight' ? 1 : -1);
+    }
+  }
+}, { passive: false });
+
+window.addEventListener('keyup', (e) => {
+  if (JUMP_KEYS.includes(e.code)){
+    e.preventDefault();
+    jumpHeld = false;
+    releaseJump();
+  }
+  if (SLIDE_KEYS.includes(e.code)){
+    e.preventDefault();
+    slideHeld = false;
+  }
+}, { passive: false });
+
+function cycleSkin(dir){
+  const unlocked = [0];
+  for (let i = 0; i < SKINS.length; i++){
+    if (game.best >= SKINS[i].min) unlocked.push(i);
+  }
+  const curIdx = unlocked.indexOf(game.skin);
+  const next = unlocked[(curIdx + dir + unlocked.length) % unlocked.length];
+  game.skin = next;
+  try { localStorage.setItem('skate_skin', String(next)); } catch(e){}
+}
+
+function pointerDown(e){
+  e.preventDefault();
+  const now = performance.now();
+  const isDouble = (now - lastTapTime) < 240;
+  lastTapTime = now;
+
+  if (isDouble && game.state === 'play' && !player.onGround && player.trickAvailable){
+    doTrick('kickflip');
+  } else {
+    jumpHeld = true;
+    pressJump();
+  }
+}
+function pointerUp(e){ e.preventDefault(); jumpHeld = false; releaseJump(); }
+
+cvs.addEventListener('pointerdown', pointerDown);
+window.addEventListener('pointerup', pointerUp);
+window.addEventListener('pointercancel', pointerUp);
+window.addEventListener('blur', () => { jumpHeld = false; slideHeld = false; });
+
+/* =========================================================
+   17. РЕНДЕР
+   ========================================================= */
+function drawText(str, x, y, size, color, align){
+  ctx.font = 'bold ' + size + 'px "Courier New", monospace';
+  ctx.textAlign = align || 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = 'rgba(0,0,0,.75)';
+  ctx.fillText(str, x + 1, y + 1);
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+}
+
+function drawBackground(biomeKey){
+  const B = BIOMES[biomeKey] || BIOMES.downtown;
+  const g = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  g.addColorStop(0.00, B.sky[0]);
+  g.addColorStop(0.45, B.sky[1]);
+  g.addColorStop(0.78, B.sky[2]);
+  g.addColorStop(1.00, B.sky[3]);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, GROUND_Y);
+
+  for (const s of stars){
+    const a = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(game.t * 2 + s.p));
+    ctx.fillStyle = 'rgba(255,240,210,' + a.toFixed(2) + ')';
+    ctx.fillRect(s.x | 0, s.y | 0, s.s, s.s);
+  }
+
+  // луна
+  ctx.fillStyle = '#ffe9b5';
+  ctx.fillRect(258, 22, 16, 16);
+  ctx.fillRect(256, 26, 20, 8);
+  ctx.fillStyle = '#f0d59a';
+  ctx.fillRect(261, 26, 4, 4);
+  ctx.fillRect(268, 32, 3, 3);
+
+  // дальние
+  ctx.fillStyle = B.far;
+  for (const b of farB){
+    const bx = Math.round(b.x);
+    if (bx > W || bx + b.w < 0) continue;
+    ctx.fillRect(bx, GROUND_Y - b.h, b.w, b.h);
+  }
+
+  // ближние
+  for (const b of nearB){
+    const bx = Math.round(b.x);
+    if (bx > W || bx + b.w < 0) continue;
+    const by = GROUND_Y - b.h;
+    ctx.fillStyle = B.near;
+    ctx.fillRect(bx, by, b.w, b.h);
+    ctx.fillStyle = B.roof;
+    ctx.fillRect(bx + ((b.w * 0.5) | 0), by - 5, 1, 5);
+    ctx.fillRect(bx + ((b.w * 0.5) | 0) - 1, by - 6, 3, 1);
+    for (const w of b.wins){
+      const wx = bx + w[0], wy = by + w[1];
+      if (wx > W || wx < 0) continue;
+      ctx.fillStyle = (w[0] * 7 + w[1] * 13) % 11 < 3 ? B.win1 : B.win2;
+      ctx.fillRect(wx, wy, 2, 2);
+    }
+  }
+
+  // тротуар
+  ctx.fillStyle = B.side;
+  ctx.fillRect(0, 138, W, 9);
+  ctx.fillStyle = B.sideTile;
+  const sw = ((roadScroll * 0.35) % 12);
+  for (let x = -sw; x < W; x += 12) ctx.fillRect(x | 0, 138, 1, 9);
+
+  ctx.fillStyle = B.curb;
+  ctx.fillRect(0, 146, W, 2);
+
+  ctx.fillStyle = B.road;
+  ctx.fillRect(0, 148, W, H - 148);
+}
+
+function drawRoadMarks(biomeKey){
+  const B = BIOMES[biomeKey] || BIOMES.downtown;
+  const off = roadScroll % 46;
+  ctx.fillStyle = B.mark;
+  for (let x = -off; x < W + 46; x += 46){
+    ctx.fillRect(x | 0, 160, 20, 2);
+    ctx.fillRect((x + 23) | 0, 174, 20, 2);
+  }
+}
+
+function drawPlatforms(arr){
+  for (const p of arr){
+    const x = Math.round(p.x);
+    if (x > W || x + p.w < 0) continue;
+    if (p.type === 'rail'){
+      // столбы
+      ctx.fillStyle = '#1a1a2a';
+      ctx.fillRect(x + 4, p.y + 2, 2, GROUND_Y - p.y - 2);
+      ctx.fillRect(x + p.w - 6, p.y + 2, 2, GROUND_Y - p.y - 2);
+      // перекладина
+      ctx.fillStyle = '#4a4a6e';
+      ctx.fillRect(x, p.y, p.w, 3);
+      ctx.fillStyle = '#8a8ac0';
+      ctx.fillRect(x, p.y, p.w, 1);
+    } else {
+      // стол — ножки
+      const legsH = GROUND_Y - p.y - p.h;
+      ctx.fillStyle = 'rgba(0,0,0,.30)';
+      ctx.fillRect(x + 4, GROUND_Y + 1, p.w - 8, 2);
+      ctx.fillStyle = '#1a1a2a';
+      ctx.fillRect(x + 4, p.y + p.h, 3, legsH);
+      ctx.fillRect(x + p.w - 7, p.y + p.h, 3, legsH);
+      ctx.fillStyle = '#2a2a3e';
+      ctx.fillRect(x, p.y, p.w, p.h);
+      ctx.fillStyle = '#5a5a8e';
+      ctx.fillRect(x, p.y, p.w, 2);
+      ctx.fillStyle = '#18182a';
+      ctx.fillRect(x, p.y + p.h - 1, p.w, 1);
+      ctx.fillStyle = '#8a8ac0';
+      for (let i = 4; i < p.w - 4; i += 10) ctx.fillRect(x + i, p.y, 3, 1);
+    }
+  }
+}
+
+function drawObstacles(arr, snapshot){
+  for (const o of arr){
+    const x = snapshot ? o.x : Math.round(o.x);
+    const y = snapshot ? o.y : o.y;
+    if (snapshot){
+      ctx.drawImage(SPR[o.spr], x, y);
+    } else {
+      ctx.fillStyle = 'rgba(0,0,0,.25)';
+      ctx.fillRect(x + 1, GROUND_Y + 1, o.w - 2, 2);
+      ctx.drawImage(SPR[o.spr], x, y);
+      // лёгкое свечение для баннера
+      if (o.spr === 'banner'){
+        ctx.strokeStyle = 'rgba(255,80,80,.35)';
+        ctx.strokeRect(x + 0.5, y + 0.5, o.w - 1, o.h - 1);
+      }
+    }
+  }
+}
+
+function drawPowerups(arr, snapshot){
+  for (const p of arr){
+    const x = snapshot ? p.x : Math.round(p.x);
+    const y = p.y;
+    const pulse = 0.5 + 0.5 * Math.sin(game.t * 6);
+    ctx.fillStyle = 'rgba(255,255,255,' + (0.15 + pulse * 0.15).toFixed(2) + ')';
+    ctx.fillRect(x - 1, y - 1, 10, 10);
+    ctx.drawImage(SPR['pu_' + p.type], x, y);
+  }
+}
+
+function drawPlayerUse(snap){
+  const sprite = getPlayerSprite(game.skin);
+
+  let px, py, isSliding, showTrick;
+  if (snap){
+    px = snap.px; py = snap.py; isSliding = snap.sliding;
+    showTrick = false;
+  } else {
+    let bob = 0;
+    if (player.onGround && !trickAnim && !player.sliding) bob = Math.round(Math.sin(game.t * 18) * 0.6);
+    px = Math.round(player.x); py = Math.round(player.y) + bob;
+    isSliding = player.sliding;
+    showTrick = !!trickAnim;
+  }
+
+  // тень
+  const shadowK = Math.max(0, 1 - (GROUND_Y - 18 - py) / 60);
+  if (shadowK > 0.05 && !player.onPlatform){
+    const sw = Math.max(3, Math.round(13 * shadowK));
+    ctx.fillStyle = 'rgba(0,0,0,' + (0.34 * shadowK).toFixed(2) + ')';
+    ctx.fillRect(px + 7 - (sw >> 1), GROUND_Y + 1, sw, 2);
+  }
+
+  // щит
+  if (!snap && game.shield){
+    ctx.strokeStyle = 'rgba(34,211,211,' + (0.5 + 0.5 * Math.sin(game.t * 8)).toFixed(2) + ')';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(px - 1.5, py - 1.5, 17, 21);
+  }
+  if (!snap && player.invulnTimer > 0 && Math.floor(game.t * 20) % 2 === 0) return;
+
+  if (showTrick){
+    const prog = trickAnim.time / trickAnim.duration;
+    const ang  = trickAnim.dir * prog * Math.PI * 2;
+    ctx.save();
+    ctx.translate(px + 7, py + 9);
+    ctx.rotate(ang);
+    ctx.drawImage(sprite, -7, -9);
+    ctx.restore();
+  } else if (isSliding){
+    ctx.drawImage(sprite, px, py, 14, 11);
+  } else {
+    ctx.drawImage(sprite, px, py);
+  }
+}
+
+function drawParticles(){
+  for (const p of particles){
+    const a = Math.max(0, p.life / p.max);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = p.col;
+    if (p.spark){
+      ctx.fillRect(p.x | 0, p.y | 0, 2, 1);
+      ctx.fillRect((p.x | 0) - 1, (p.y | 0) + 1, 1, 1);
+    } else {
+      ctx.fillRect(p.x | 0, p.y | 0, p.size, p.size);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawPopups(){
+  for (const pu of popups){
+    const a = Math.min(1, pu.life * 2);
+    ctx.globalAlpha = a;
+    drawText(pu.text, pu.x, pu.y, 7, pu.col, 'center');
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawWeather(){
+  for (const p of weatherParticles){
+    if (p.type === 'rain'){
+      ctx.fillStyle = 'rgba(150,190,255,0.7)';
+      ctx.fillRect(p.x | 0, p.y | 0, 1, 3);
+    } else if (p.type === 'snow'){
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillRect(p.x | 0, p.y | 0, 1, 1);
+    }
+  }
+}
+
+function drawSpeedLines(){
+  if (game.speed < 260) return;
+  const intensity = Math.min(1, (game.speed - 260) / 140);
+  const count = Math.floor(intensity * 12);
+  ctx.strokeStyle = 'rgba(180,200,255,' + (intensity * 0.35).toFixed(2) + ')';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < count; i++){
+    const y = Math.random() * GROUND_Y;
+    const x = Math.random() * W;
+    const len = 10 + Math.random() * 25;
+    ctx.beginPath();
+    ctx.moveTo(x, y | 0);
+    ctx.lineTo(x - len, y | 0);
+    ctx.stroke();
+  }
+}
+
+function drawHUD(){
+  const sc = String(Math.floor(game.score)).padStart(6, '0');
+  drawText('SCORE ' + sc, 6, 6, 9, '#ffe9b5');
+  drawText('BEST ' + String(game.best).padStart(6, '0'), 6, 16, 7, '#8b7bb8');
+
+  const tm = game.elapsed.toFixed(1) + 's';
+  drawText(tm, W - 6, 6, 9, '#7ef0ff', 'right');
+  drawText('PASS ' + game.passed, W - 6, 16, 7, '#8b7bb8', 'right');
+
+  // скорость
+  const sw = Math.round(46 * Math.min(1, (game.baseSpeed - 160) / 260));
+  ctx.fillStyle = 'rgba(0,0,0,.5)';
+  ctx.fillRect(6, 26, 48, 4);
+  ctx.fillStyle = '#ff5a5a';
+  ctx.fillRect(7, 27, sw, 2);
+
+  // комбо
+  if (game.mult > 1){
+    const pulse = 1 + 0.1 * Math.sin(game.t * 10);
+    const txt = 'x' + game.mult;
+    ctx.save();
+    ctx.translate(W / 2, 14);
+    ctx.scale(pulse, pulse);
+    drawText(txt, 0, -6, 14, '#ffe066', 'center');
+    ctx.restore();
+    ctx.fillStyle = 'rgba(255,210,63,.3)';
+    ctx.fillRect(W / 2 - 30, 22, Math.max(0, 60 * (game.comboTimer / 2.5)), 2);
+  }
+
+  // активные эффекты
+  let ex = 6, ey = 34;
+  if (game.x2Timer > 0){
+    drawText('x2 ' + game.x2Timer.toFixed(1), ex, ey, 7, '#ff9f43'); ey += 9;
+  }
+  if (game.shield){
+    drawText('SHIELD', ex, ey, 7, '#22d3d3'); ey += 9;
+  }
+  if (game.slowmoTimer > 0){
+    drawText('SLOW ' + game.slowmoTimer.toFixed(1), ex, ey, 7, '#5c8cff'); ey += 9;
+  }
+  if (game.speedBoostTimer > 0){
+    drawText('BOOST ' + game.speedBoostTimer.toFixed(1), ex, ey, 7, '#ffe066'); ey += 9;
+  }
+
+  // биом
+  drawText(BIOMES[game.biome].name, W / 2, H - 10, 7, 'rgba(255,255,255,.4)', 'center');
+  // погода
+  const weatherIcon = { clear:'', rain:'☂', snow:'❄', storm:'⚡' }[game.weather];
+  if (weatherIcon) drawText(weatherIcon, W - 12, H - 12, 9, 'rgba(255,255,255,.5)', 'center');
+}
+
+function drawTitle(){
+  ctx.fillStyle = 'rgba(10,6,20,.55)';
+  ctx.fillRect(0, 0, W, H);
+
+  drawText('SKATE', W / 2, 22, 26, '#ffd23f', 'center');
+  drawText('RUSH',  W / 2, 50, 26, '#22d3d3', 'center');
+
+  ctx.font = 'bold 7px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#9b8ec4';
+  ctx.fillText('SPACE/↑ — ПРЫЖОК · ↓/S — СЛАЙД', W / 2, 84);
+  ctx.fillText('C — КИКФЛИП · V — ХИЛФЛИП', W / 2, 94);
+  ctx.fillText('СТОЛЫ И РЕЙЛЫ — ИСКРЫ И ОЧКИ', W / 2, 104);
+  ctx.fillText('ГРАЙНД = КОМБО · POWER-UP = БОНУС', W / 2, 114);
+
+  // скин
+  const unlockedCount = game.unlockedSkins.length;
+  drawText('СКИН: ' + SKINS[game.skin].name + '  ◄ ►', W / 2, 130, 8, '#ffe9b5', 'center');
+  drawText('ОТКРЫТО ' + unlockedCount + '/' + SKINS.length, W / 2, 142, 6, '#6b5f92', 'center');
+
+  // топ 3
+  if (game.lb.length){
+    const top = game.lb.slice(0, 3).map(s => Math.floor(s.score)).join(' · ');
+    drawText('TOP: ' + top, W / 2, 152, 6, '#9b8ec4', 'center');
+  }
+
+  ctx.fillStyle = 'rgba(255,255,255,' + (0.35 + 0.55 * Math.sin(game.t * 5)).toFixed(2) + ')';
+  ctx.font = 'bold 10px "Courier New", monospace';
+  ctx.fillText('▶  НАЖМИ SPACE  ◀', W / 2, 164);
+}
+
+function drawReplayOverlay(){
+  ctx.fillStyle = 'rgba(0,0,0,.4)';
+  ctx.fillRect(0, 0, W, 24);
+  drawText('▶ REPLAY', 6, 6, 9, '#ff5a5a');
+  drawText('0.5x', W - 6, 6, 9, '#ff5a5a', 'right');
+}
+
+function drawOver(){
+  ctx.fillStyle = 'rgba(40,4,16,.62)';
+  ctx.fillRect(0, 0, W, H);
+
+  drawText('УБРАЛСЯ!', W / 2, 20, 20, '#ff5a5a', 'center');
+
+  drawText('SCORE', W / 2, 48, 8, '#9b8ec4', 'center');
+  drawText(String(Math.floor(game.score)), W / 2, 56, 20, '#ffe9b5', 'center');
+
+  drawText('ВРЕМЯ ' + game.elapsed.toFixed(1) + 's · PASS ' + game.passed,
+           W / 2, 80, 7, '#9b8ec4', 'center');
+
+  // скин-анлок
+  if (game.newSkinUnlocked !== null){
+    drawText('★ НОВЫЙ СКИН: ' + SKINS[game.newSkinUnlocked].name,
+             W / 2, 96, 7, '#ffe066', 'center');
+  }
+
+  // топ 3
+  if (game.lb.length){
+    drawText('TOP: ' + game.lb.slice(0, 3).map(s => Math.floor(s.score)).join(' / '),
+             W / 2, 108, 6, '#6b5f92', 'center');
+  }
+
+  if (game.overTimer > 0.4){
+    ctx.fillStyle = 'rgba(255,255,255,' + (0.35 + 0.55 * Math.sin(game.t * 6)).toFixed(2) + ')';
+    ctx.font = 'bold 9px "Courier New", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('SPACE / ТАП — ЗАНОВО', W / 2, 128);
+  }
+
+  drawText('BEST ' + String(game.best).padStart(6, '0'), W / 2, 152, 7, '#6b5f92', 'center');
+}
+
+function renderLive(){
+  const B = game.biome;
+  drawBackground(B);
+  drawRoadMarks(B);
+  drawPlatforms(platforms);
+  drawObstacles(obstacles, false);
+  drawPowerups(powerups, false);
+  if (game.state !== 'over') drawPlayerUse(null);
+  drawParticles();
+  drawWeather();
+  drawSpeedLines();
+}
+
+function renderReplay(){
+  const s = game.replayBuf[game.replayIdx] || game.replayBuf[game.replayBuf.length - 1];
+  if (!s) { drawBackground('downtown'); drawRoadMarks('downtown'); return; }
+  drawBackground(s.biome);
+  drawRoadMarks(s.biome);
+  // платформы
+  for (const p of s.platforms){
+    if (p.type === 'rail'){
+      ctx.fillStyle = '#1a1a2a';
+      ctx.fillRect(p.x + 4, p.y + 2, 2, GROUND_Y - p.y - 2);
+      ctx.fillRect(p.x + p.w - 6, p.y + 2, 2, GROUND_Y - p.y - 2);
+      ctx.fillStyle = '#4a4a6e';
+      ctx.fillRect(p.x, p.y, p.w, 3);
+      ctx.fillStyle = '#8a8ac0';
+      ctx.fillRect(p.x, p.y, p.w, 1);
+    } else {
+      const legsH = GROUND_Y - p.y - p.h;
+      ctx.fillStyle = '#1a1a2a';
+      ctx.fillRect(p.x + 4, p.y + p.h, 3, legsH);
+      ctx.fillRect(p.x + p.w - 7, p.y + p.h, 3, legsH);
+      ctx.fillStyle = '#2a2a3e';
+      ctx.fillRect(p.x, p.y, p.w, p.h);
+      ctx.fillStyle = '#5a5a8e';
+      ctx.fillRect(p.x, p.y, p.w, 2);
+    }
+  }
+  drawObstacles(s.obstacles, true);
+  drawPowerups(s.powerups, true);
+  drawPlayerUse(s);
+  drawWeather();
+}
+
+function render(){
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  const useReplay = game.state === 'replay';
+
+  if (game.shake > 0.3){
+    ctx.save();
+    const s = game.shake;
+    ctx.translate((Math.random() - 0.5) * s, (Math.random() - 0.5) * s);
+    if (useReplay) renderReplay(); else renderLive();
+    ctx.restore();
+  } else {
+    if (useReplay) renderReplay(); else renderLive();
+  }
+
+  drawPopups();
+
+  // погодные вспышки
+  if (game.lightningFlash > 0){
+    ctx.fillStyle = 'rgba(220,240,255,' + (game.lightningFlash * 1.8).toFixed(3) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+  if (game.flash > 0){
+    ctx.fillStyle = 'rgba(255,60,60,' + (game.flash * 0.45).toFixed(3) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  if (game.state === 'play') drawHUD();
+  if (game.state === 'replay') drawReplayOverlay();
+  if (game.state === 'title') drawTitle();
+  if (game.state === 'over')  drawOver();
+}
+
+/* =========================================================
+   18. ЦИКЛ
+   ========================================================= */
+let lastT = performance.now();
+function loop(now){
+  let dt = (now - lastT) / 1000;
+  lastT = now;
+  if (dt > 0.05) dt = 0.05;
+  if (dt < 0) dt = 0;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+/* =========================================================
+   19. СТАРТ
+   ========================================================= */
+seedBuildings();
+player.y = GROUND_Y - player.h;
+
+// инициализируем открытые скины по best
+for (let i = 0; i < SKINS.length; i++){
+  if (game.best >= SKINS[i].min) game.unlockedSkins.push(i);
+}
+game.unlockedSkins = Array.from(new Set(game.unlockedSkins));
+
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
